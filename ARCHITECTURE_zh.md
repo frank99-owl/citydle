@@ -28,7 +28,7 @@
 | 决策 | 理由 |
 |------|------|
 | 全静态、零后端 | 每日选题在客户端确定性计算;MVP 没有需要服务端持久化的东西 |
-| 城市数据放 `public/cities/` | CDN 缓存,每天只拉当日一城(约 200–400KB) |
+| 城市数据放 `public/cities/` | 每局加载一座城市的 JSON，压缩前平均约 250 KB |
 | Canvas 渲染、不用地图库 | 游戏展示的是精选几何,不是可交互地图;Leaflet 已移除 |
 | 只用 localStorage | streak/统计是个人数据;MVP 无账号 |
 
@@ -39,7 +39,7 @@
 - **每根线都是真实的路**:每条 OSM way 保存为独立段,同名街道绝不首尾拼接(拼接会画出现实不存在的直线)。
 - **保留道路等级**:highway → tier 1(干道)/ 2(次干)/ 3(毛细),线索按层渲染。
 - **几何有界**:按 bbox 外扩 10% 裁切,出入框处取真实线段与边界的交点。
-- **index.json 每次从磁盘全量重建**——补拉单城不会丢其它城市索引。
+- **刷新保护**。镜像响应必须包含有效路网且没有错误提示。抓取失败的城市保留原文件，写入成功后从磁盘上的全部城市重建 `index.json`。
 
 `validate-cities.mjs` —— 每次拉取后必跑的校验门:段连续性(间距阈值抓假连线)、边界、tier 合法性、计数、索引完整性。有错 exit 1。
 
@@ -78,11 +78,11 @@ src/components/citydle/
 
 ## 4. 测试与 CI
 
-- `vitest`:`src/lib/citydle/__tests__/` —— 期数计算、确定性、不重复轮、候选生成、骨架规则、街名线索、方向秩序度 φ、大洲提示、盲测分组与成绩码,以及真实城市库检查(φ 对照 OSMnx、网格城与老城的干扰项、线索 6 不直接给出答案)(47 个)。
-- `npm run lint`(ESLint flat config,`eslint.config.mjs`)+ `npm run build` 必须通过;构建产物全静态(所有路由 ○)。CI 跑 lint、测试和构建。
+- `src/lib/citydle/__tests__/` 中的 Vitest 测试覆盖期数计算、确定性选题、候选公平性、线索分层、方向秩序度 φ、盲测分组和成绩码、本地成绩恢复以及模拟的 Overpass 响应。
+- CI 使用仓库中的城市库，依次执行 `npm run lint`、`node validate-cities.mjs`、`npm test` 和 `npm run build`。
 - 视觉抽查:`node inspect-cities.mjs` 渲染全城市总览;`node make-prototype.mjs` 生成独立 demo。
-- 审题:`render-clues.mjs` 用游戏自己的渲染器把每座城的 6 层线索画成图;`playtest/` 生成盲测页并汇总测试者发回的成绩码。两者都需要 Node ≥ 23.6。
+- 使用近期的 Node.js 22.x 版本运行 `render-clues.mjs` 和 `playtest/make-playtest.mjs`。两者复用游戏渲染器，分别输出各城的 6 层线索图和盲测页。
 
 ## 5. 部署
 
-静态产物随处可部(Vercel 零配置)。无环境变量、无数据库、无冷启动状态丢失,唯一的运行组件是 CDN。
+使用 Vercel 的 Next.js 预设，或通过 `npm start` 启动默认生产构建。仅支持静态文件的主机需要另行配置静态导出。游戏无需环境变量或数据库。

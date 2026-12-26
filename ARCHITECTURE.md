@@ -18,7 +18,7 @@
                               │  committed to git
                               ▼
 ┌────────────────────── runtime (CDN) ──────────────────────┐
-│  Next.js static export-style app                          │
+│  Next.js prerendered pages                                │
 │   /            → Game.tsx (client component)              │
 │   /cities/*.json → static city data (fetched lazily)      │
 │  localStorage  → day record (anti-replay), stats, streak  │
@@ -28,7 +28,7 @@
 | Decision | Rationale |
 |----------|-----------|
 | Fully static, no backend | Daily puzzle is deterministic client-side; nothing to persist server-side for MVP |
-| City data in `public/cities/` | CDN-cached JSON, one ~200–400KB file fetched per day |
+| City data in `public/cities/` | Each round loads one city file, averaging about 250 KB before compression |
 | Canvas rendering, no map library | The game shows curated geometry, not an interactive map; Leaflet removed |
 | localStorage only | Streak/stats are personal; no accounts in MVP |
 
@@ -39,7 +39,7 @@
 - **Every line is a real road**: each OSM way is kept as its own polyline segment; same-name ways are never concatenated (concatenation draws phantom straights).
 - **Tiers preserved**: highway class → tier 1 (motorway/trunk/primary), 2 (secondary/tertiary), 3 (rest). Clue layers render by tier.
 - **Bounded geometry**: ways are clipped to bbox+10% with true line–box intersection points (every kept point lies on the real polyline).
-- **index.json rebuilt from disk** after every run — re-fetching one city can't wipe the rest.
+- **Refresh safety**. A mirror must return a usable road network without an error remark. Failed cities retain their previous files. After a successful write, the script rebuilds `index.json` from all cities on disk.
 
 `validate-cities.mjs` — QA gate, run after every fetch. Checks segment continuity (gap thresholds catch fake joins), bounds, tier validity, counts, index completeness. Exit 1 on error.
 
@@ -82,11 +82,11 @@ src/components/citydle/
 
 ## 4. Testing & CI
 
-- `vitest`: `src/lib/citydle/__tests__/` — day math, determinism, no-repeat cycle, candidate selection, skeleton rule, street name clue, orientation order φ, the continent hint, playtest assignment and result codes, and checks on the real library (φ vs OSMnx anchors, distractors of grid and old-town cities, clue 6 not giving the answer away) (47 tests).
-- `npm run lint` (ESLint flat config, `eslint.config.mjs`) + `npm run build` must pass; the build is fully static (every route ○). CI runs lint, tests and build.
+- Vitest in `src/lib/citydle/__tests__/` covers day math, deterministic selection, candidate fairness, clue layers, orientation order φ, playtest assignment and result codes, local result recovery and mocked Overpass responses.
+- CI runs `npm run lint`, `node validate-cities.mjs`, `npm test` and `npm run build` against the committed city library.
 - Visual QA: `node inspect-cities.mjs` renders all cities into `prototype/inspect.html`; `node make-prototype.mjs` builds the standalone demo.
-- Puzzle review: `render-clues.mjs` renders every city at clue levels 1–6 with the game's own renderer; `playtest/` builds a blind playtest page and summarises the result codes testers send back. Both need Node ≥ 23.6.
+- Use a current Node.js 22.x release for `render-clues.mjs` and `playtest/make-playtest.mjs`. Both use the game's own renderer. The former renders each clue for review and the latter builds a blind playtest page.
 
 ## 5. Deployment
 
-Static output deploys anywhere (Vercel zero-config). No environment variables, no database, no cold-start state. The only moving part is the CDN.
+Use Vercel's Next.js preset or serve the default production build with `npm start`. File-only hosting requires a separate static export configuration. The game needs no environment variables or database.

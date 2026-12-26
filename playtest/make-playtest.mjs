@@ -3,7 +3,7 @@
 // 绘制与规则复用游戏源码(clues / render / daily / i18n,Node 剥离类型后内联),不另写一套。
 // 输出: prototype/playtest/page.html(发布成 Artifact 用,不含文档骨架)、index.html(本地直接打开);
 //       playtest/sets/<题集 id>.json(入库,汇总时用)
-// 用法: node playtest/make-playtest.mjs   (需 Node ≥ 23.6)
+// 用法: node playtest/make-playtest.mjs   (使用近期 Node 22.x)
 import { execFileSync } from "child_process";
 import fs from "fs";
 import { stripTypeScriptTypes } from "module";

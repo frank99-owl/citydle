@@ -30,7 +30,7 @@ const T = {
     next: "下一题",
     finish: "看结果",
     doneTitle: "测完了,谢谢!",
-    doneLead: "请把下面这段成绩码完整复制,发给邀请你的人。里面只有你每题的选择和用时。",
+    doneLead: "请把下方成绩码完整复制给邀请你的人。它包含随机测试编号、题集、语言、每题的作答和用时，以及你选填的称呼。",
     codeLabel: "成绩码",
     copy: "复制成绩码",
     copied: "已复制",
@@ -62,7 +62,7 @@ const T = {
     next: "Next puzzle",
     finish: "See results",
     doneTitle: "All done, thank you!",
-    doneLead: "Copy the whole result code below and send it to whoever invited you. It only holds your picks and timings for each puzzle.",
+    doneLead: "Copy the result code below and send it to whoever invited you. It includes a random tester ID, the puzzle set, your language, answers, timings and any name you entered.",
     codeLabel: "Result code",
     copy: "Copy result code",
     copied: "Copied",
@@ -75,7 +75,7 @@ const T = {
 const $ = (id) => document.getElementById(id);
 const N = DATA.puzzles.length;
 const layersCache = {};
-const layersOf = (id) => (layersCache[id] ||= buildClueLayers(DATA.geometry[id]));
+const layersOf = (id) => (layersCache[id] ||= buildClueLayers({ ...DATA.geometry[id], ...DATA.names[id] }));
 
 function load() {
   try {
@@ -184,7 +184,7 @@ function renderPlay() {
     }),
   );
   $("skip").hidden = cur.done;
-  $("skip").textContent = s().skip;
+  $("skip").textContent = cur.level >= MAX_CLUES ? s().giveUp : s().skip;
   $("verdict").hidden = !cur.done;
   if (cur.done) {
     const play = state.plays.at(-1);

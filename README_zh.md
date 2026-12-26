@@ -93,7 +93,7 @@
 | **渲染** | 原生 `<canvas>`（不用地图库） |
 | **路网 / 地理数据** | Overpass API（OSM）——4 镜像并发竞速 |
 | **持久化** | 仅 localStorage（streak、统计、防重玩） |
-| **字体** | Cinzel（标题）、IM Fell English（正文） |
+| **字体** | 系统衬线字体，优先使用 Georgia 和宋体（Songti SC） |
 
 ---
 
@@ -101,7 +101,7 @@
 
 ### 环境要求
 
-- Node.js 22.x 或更高版本
+- 与 CI 一致的近期 Node.js 22.x 版本
 - npm 10.x 或更高版本
 
 ### 安装
@@ -112,7 +112,7 @@ git clone https://github.com/frank99-owl/citydle.git
 cd citydle
 
 # 安装依赖
-npm install
+npm ci
 
 # 启动开发服务器
 npm run dev
@@ -121,6 +121,8 @@ npm run dev
 在浏览器中打开 [http://localhost:3000](http://localhost:3000)。
 
 ### 数据管线
+
+游戏直接使用仓库中 `public/cities/` 的地图，开发和 CI 无需重新抓取。刷新时若有城市抓取失败，脚本会保留对应的旧地图并以非零状态退出。
 
 ```bash
 node fetch-cities.mjs            # 从 Overpass 重拉 100 城数据
@@ -132,10 +134,10 @@ node inspect-cities.mjs          # 全城市视觉抽查 → prototype/inspect.h
 
 ### 审题工具
 
-这几个脚本直接加载游戏的 TypeScript 源码，需要 Node 23.6 或更高版本。
+线索渲染和盲测生成脚本直接加载 TypeScript 源码，请使用近期 Node.js 22.x 版本，例如 22.24.0。生成盲测页还需要保留原始 Git 历史，以读取旧版数据。
 
 ```bash
-PLAYWRIGHT_DIR=<装了 playwright 的目录> node render-clues.mjs   # 每座城的 6 层线索图 → prototype/audit/
+PLAYWRIGHT_DIR=/absolute/path/to/project-with-playwright node render-clues.mjs   # 每座城的 6 层线索图 → prototype/audit/
 node playtest/make-playtest.mjs   # 盲测页（φ 组 vs 旧指标组干扰项）→ prototype/playtest/
 node playtest/report.mjs codes.txt   # 汇总测试者发回的成绩码
 ```
@@ -149,9 +151,7 @@ npm start
 
 ### 环境变量
 
-本地开发无需任何环境变量。应用使用：
-
-- 公共 Overpass API 镜像
+本地开发无需配置环境变量。只有刷新城市数据时才会访问公共 Overpass API 镜像。
 
 ---
 
@@ -161,7 +161,7 @@ npm start
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/frank99-owl/citydle)
 
-应用完全静态——无环境变量、无数据库、无服务端函数，任何静态托管均可部署。
+Vercel 使用 Next.js 预设构建预渲染页面。自托管时，默认构建通过 `next start` 运行。仅支持静态文件的主机需要单独配置静态导出。
 
 ### Docker
 
@@ -169,8 +169,10 @@ npm start
 FROM node:22-alpine
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --production
-COPY . .
+RUN npm ci
+COPY next.config.js postcss.config.js tailwind.config.js tsconfig.json fetch-cities.mjs ./
+COPY src ./src
+COPY public ./public
 RUN npm run build
 EXPOSE 3000
 CMD ["npm", "start"]
@@ -188,6 +190,9 @@ PORT=3000 npm start
 ## 测试
 
 ```bash
+# 离线校验仓库中的地图和城市索引
+node validate-cities.mjs
+
 # 运行单元测试（Vitest）
 npm test
 

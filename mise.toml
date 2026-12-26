@@ -1,0 +1,6 @@
+[tools]
+node = "22"
+
+[tasks.check]
+description = "Validate city data, lint, test and build"
+run = "node validate-cities.mjs && npm run lint && npm test && npm run build"

@@ -85,13 +85,13 @@ Every line you see on screen represents a real road or feature that exists in th
 
 | Category | Technology |
 |----------|------------|
-| **Framework** | Next.js 16 (App Router) + React 19 — fully static output, zero server code |
+| **Framework** | Next.js 16 (App Router) + React 19 with prerendered pages and client-side gameplay |
 | **Language** | TypeScript |
 | **Styling** | Tailwind base + CSS Modules |
 | **Rendering** | Raw `<canvas>` (no map library) |
 | **Road / Feature Data** | Overpass API (OSM) — offline pipeline, 4 mirrors raced, data committed to `public/cities/` |
 | **Persistence** | localStorage only (streak, stats, anti-replay) |
-| **Fonts** | Cinzel (display), IM Fell English (body) |
+| **Fonts** | System serif fonts (Georgia and Songti SC where available) |
 
 ---
 
@@ -99,7 +99,7 @@ Every line you see on screen represents a real road or feature that exists in th
 
 ### Prerequisites
 
-- Node.js 22.x or later
+- A current Node.js 22.x release, matching CI
 - npm 10.x or later
 
 ### Installation
@@ -110,7 +110,7 @@ git clone https://github.com/frank99-owl/citydle.git
 cd citydle
 
 # Install dependencies
-npm install
+npm ci
 
 # Start development server
 npm run dev
@@ -119,6 +119,8 @@ npm run dev
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 ### Data pipeline
+
+The game uses the committed files in `public/cities/`. Development and CI work without fetching new maps. A refresh keeps the previous file for each failed city and exits with a non-zero status if any city fails.
 
 ```bash
 node fetch-cities.mjs            # refetch the 100-city library from Overpass
@@ -130,10 +132,10 @@ node inspect-cities.mjs          # all-city visual QA sheet → prototype/inspec
 
 ### Puzzle review
 
-These scripts load the game's TypeScript directly, so they need Node 23.6 or later.
+The clue renderer and playtest generator load TypeScript directly. Use a recent Node.js 22.x release such as 22.24.0. The playtest generator also needs the original Git history for the legacy dataset.
 
 ```bash
-PLAYWRIGHT_DIR=<folder with playwright> node render-clues.mjs   # every city at clue levels 1–6 → prototype/audit/
+PLAYWRIGHT_DIR=/absolute/path/to/project-with-playwright node render-clues.mjs   # every city at clue levels 1–6 → prototype/audit/
 node playtest/make-playtest.mjs   # blind playtest page (φ vs legacy distractors) → prototype/playtest/
 node playtest/report.mjs codes.txt   # summarise result codes pasted back by testers
 ```
@@ -157,7 +159,7 @@ No environment variables required — the app is fully static. The data pipeline
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/frank99-owl/citydle)
 
-The app is fully static — no environment variables, no database, no server functions. Any static host works.
+Vercel builds the prerendered pages with its Next.js preset. The default build uses `next start` for self-hosting. A file-only host requires a separate static export configuration.
 
 ### Docker
 
@@ -165,8 +167,10 @@ The app is fully static — no environment variables, no database, no server fun
 FROM node:22-alpine
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --production
-COPY . .
+RUN npm ci
+COPY next.config.js postcss.config.js tailwind.config.js tsconfig.json fetch-cities.mjs ./
+COPY src ./src
+COPY public ./public
 RUN npm run build
 EXPOSE 3000
 CMD ["npm", "start"]
@@ -184,6 +188,9 @@ PORT=3000 npm start
 ## Testing
 
 ```bash
+# Validate the committed maps and city index offline
+node validate-cities.mjs
+
 # Run unit tests (Vitest)
 npm test
 
