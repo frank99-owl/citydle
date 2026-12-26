@@ -15,7 +15,7 @@ export interface ClueLayers {
   t3: Seg[];
   water: Seg[];
   coast: Seg[];
-  /** 线索 5:最长干道的名字 + 标注点(最长段中点) */
+  /** 线索 5:优先选择不含城市名的最长干道,标注在最长段中点 */
   nameStreet: { name: string; at: [number, number] } | null;
 }
 
@@ -38,9 +38,12 @@ export function buildClueLayers(city: CityData): ClueLayers {
     skeleton.push(...s.segments);
   }
 
-  const ns = city.streets[0];
+  // 个别路名直接包含答案(如 Wellington Urban Motorway)。
+  const ns = city.streets.find(({ name, segments }) =>
+    segments.length && !name.includes(city.cn) && !name.toLowerCase().includes(city.en.toLowerCase()),
+  );
   let nameStreet: ClueLayers["nameStreet"] = null;
-  if (ns && ns.segments.length) {
+  if (ns) {
     const longest = [...ns.segments].sort((a, b) => b.length - a.length)[0];
     nameStreet = { name: ns.name, at: longest[Math.floor(longest.length / 2)] };
   }

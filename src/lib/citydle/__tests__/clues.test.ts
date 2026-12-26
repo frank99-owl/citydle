@@ -41,6 +41,15 @@ describe("buildClueLayers 骨架规则", () => {
 });
 
 describe("buildClueLayers 街名线索", () => {
+  it("街名含中英文城市名时改用下一条真实街道,无可用街道时不泄题", () => {
+    const c = city([st("Wellington Urban Motorway", 1, 30), st("惠灵顿大道", 1, 15), st("Main Road", 2, 7)]);
+    c.cn = "惠灵顿";
+    c.en = "Wellington";
+    expect(buildClueLayers(c).nameStreet?.name).toBe("Main Road");
+    c.streets.pop();
+    expect(buildClueLayers(c).nameStreet).toBeNull();
+  });
+
   it("取排序后的第一条街(最长干道),标注点在最长段中点", () => {
     const long = st("Main Avenue", 1, 40, 3);
     const c = city([long, st("B", 2, 10)]);

@@ -47,11 +47,17 @@ function strokeSegs(ctx: CanvasRenderingContext2D, proj: Projector, segs: Seg[],
 function outlinedText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, px: number) {
   ctx.font = `600 ${px}px Georgia, serif`;
   ctx.textAlign = "center";
+  // 街道会延伸到取景框外。保留实际标注点附近的位置,仅在边缘向内移动文字。
+  const maxWidth = Math.max(1, ctx.canvas.clientWidth - 12);
+  const metrics = ctx.measureText(text);
+  const inset = 6 + Math.min(metrics.width, maxWidth) / 2;
+  x = Math.max(inset, Math.min(ctx.canvas.clientWidth - inset, x));
+  y = Math.max(6 + metrics.actualBoundingBoxAscent, Math.min(ctx.canvas.clientHeight - 6 - metrics.actualBoundingBoxDescent, y));
   ctx.lineWidth = 3;
   ctx.strokeStyle = "rgba(0,0,0,0.75)";
-  ctx.strokeText(text, x, y);
+  ctx.strokeText(text, x, y, maxWidth);
   ctx.fillStyle = C.glow;
-  ctx.fillText(text, x, y);
+  ctx.fillText(text, x, y, maxWidth);
 }
 
 export interface RenderHints {
@@ -92,11 +98,13 @@ export function drawClue(
   if (lv >= 3) strokeSegs(ctx, proj, layers.t2, C.mid, 1.0 * k);
   strokeSegs(ctx, proj, layers.skeleton, C.bright, 1.8 * k);
 
+  const showContinent = lv >= 6 && hints.hint;
   if (lv >= 5 && layers.nameStreet) {
     const [x, y] = proj(layers.nameStreet.at[0], layers.nameStreet.at[1]);
-    outlinedText(ctx, layers.nameStreet.name, x, y - 8 * k, Math.round(13 * k));
+    const labelY = Math.max(y - 8 * k, showContinent ? 48 * k : 0);
+    outlinedText(ctx, layers.nameStreet.name, x, labelY, Math.round(13 * k));
   }
-  if (lv >= 6 && hints.hint) {
+  if (showContinent) {
     outlinedText(ctx, hints.hint, W / 2, 26 * k, Math.round(14 * k));
   }
 }

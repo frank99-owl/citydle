@@ -2,7 +2,7 @@
 // 直接复用游戏源码 src/lib/citydle/{clues,render}.ts（Node 剥离类型后注入真 Chromium 跑 drawClue），
 // 不另写一套绘制逻辑；出题顺序与候选来自 daily.ts，与线上第 1–N 期一致。
 // 输出: prototype/audit/clues/<id>-L<1..6>.png、prototype/audit/days.json、prototype/audit/index.html
-// 用法: PLAYWRIGHT_DIR=<装了 playwright 的目录> node render-clues.mjs   (需 Node ≥ 23.6，Playwright 不是本仓库依赖)
+// 用法: PLAYWRIGHT_DIR=<装了 playwright 的目录> node render-clues.mjs   (使用近期 Node 22.x，Playwright 不是本仓库依赖)
 //       CHROMIUM_PATH=<浏览器可执行文件> 可选，Playwright 版本与缓存浏览器不匹配时用
 import fs from "fs";
 import { createRequire, stripTypeScriptTypes } from "module";
