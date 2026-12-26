@@ -23,12 +23,15 @@ const KEY_DAY = "citydle_day";
 const KEY_STATS = "citydle_stats";
 const KEY_LANG = "citydle_lang";
 
-const EMPTY_STATS: Stats = { games: 0, wins: 0, dist: [0, 0, 0, 0, 0, 0], streak: 0, maxStreak: 0, lastDay: 0 };
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-function read<T>(key: string): T | null {
+// undefined 只表示从未写入。已有数据暂时不可读或无法解析时不能用空值覆盖。
+function read(key: string): unknown {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : null;
+    return raw === null ? undefined : JSON.parse(raw);
   } catch {
     return null;
   }
@@ -41,19 +44,59 @@ function write(key: string, value: unknown) {
   }
 }
 
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function parseRecord(raw: unknown): DayRecord | null {
+  if (!isObject(raw)) return null;
+  const { won, answerId } = raw;
+  const day = count(raw.day);
+  const level = count(raw.level);
+  if (!day || typeof won !== "boolean" || typeof answerId !== "string" || !answerId.trim()) return null;
+  if (won ? level < 1 || level > 6 : level !== 7) return null;
+  return { day, won, level, answerId };
+}
+
+function readProgress() {
+  const stored = read(KEY_STATS);
+  const raw = isObject(stored) ? stored : {};
+  const games = count(raw.games);
+  const wins = Math.min(games, count(raw.wins));
+  const streak = Math.min(wins, count(raw.streak));
+  const dist = Array.isArray(raw.dist) ? raw.dist : [];
+  const stats: Stats = {
+    games, wins, streak,
+    maxStreak: Math.max(streak, Math.min(wins, count(raw.maxStreak))),
+    dist: Array.from({ length: 6 }, (_, i) => count(dist[i])),
+    lastDay: games ? count(raw.lastDay) : 0,
+  };
+  // 读取时可展示仍有效的字段,但不把修补过的统计或猜测的分布写回。
+  const canSave = stored === undefined || (
+    raw.games === games && raw.wins === wins && raw.streak === streak &&
+    raw.maxStreak === stats.maxStreak && raw.lastDay === stats.lastDay &&
+    dist.length === 6 && dist.every((n, i) => n === stats.dist[i])
+  );
+  // 两个键不能原子写入。累计值附带当日结果以防当日键写入失败。
+  // 如果只写了当日键,从上一次结束的地方补计。
+  const dayRecord = parseRecord(read(KEY_DAY));
+  const backup = parseRecord(raw.lastRecord);
+  const latest = backup && backup.day === stats.lastDay && (!dayRecord || dayRecord.day <= backup.day)
+    ? backup : dayRecord;
+  if (latest && latest.day > stats.lastDay) addResult(stats, latest);
+  return { stats, latest, canSave };
+}
+
 export function loadDayRecord(day: number): DayRecord | null {
-  const rec = read<DayRecord>(KEY_DAY);
-  return rec && rec.day === day ? rec : null;
+  const { latest } = readProgress();
+  return latest?.day === day ? latest : null;
 }
 
 export function loadStats(): Stats {
-  return { ...EMPTY_STATS, ...(read<Stats>(KEY_STATS) || {}) };
+  return readProgress().stats;
 }
 
-/** 记录当日结果并更新累计统计(每期只会被调用一次) */
-export function saveResult(day: number, won: boolean, level: number, answerId: string): Stats {
-  write(KEY_DAY, { day, won, level, answerId } satisfies DayRecord);
-  const s = loadStats();
+function addResult(s: Stats, { day, won, level }: DayRecord) {
   s.games += 1;
   if (won) {
     s.wins += 1;
@@ -64,18 +107,29 @@ export function saveResult(day: number, won: boolean, level: number, answerId: s
     s.streak = 0;
   }
   s.lastDay = day;
-  write(KEY_STATS, s);
-  return s;
+}
+
+/** 另一个标签页可能已完成当日或更新的题,保留首次结算。 */
+export function saveResult(day: number, won: boolean, level: number, answerId: string): Stats {
+  const { stats, canSave } = readProgress();
+  if (stats.lastDay >= day) return stats;
+  const result = { day, won, level, answerId };
+  addResult(stats, result);
+  if (canSave) {
+    write(KEY_DAY, result);
+    write(KEY_STATS, { ...stats, lastRecord: result });
+  }
+  return stats;
 }
 
 export function loadLang(): "zh" | "en" {
   try {
     const v = localStorage.getItem(KEY_LANG);
     if (v === "zh" || v === "en") return v;
-    return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
   } catch {
-    return "zh";
+    /* 存储被禁用时仍可使用浏览器语言 */
   }
+  return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 }
 export function saveLang(lang: "zh" | "en") {
   try {

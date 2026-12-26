@@ -6,10 +6,6 @@
   /* 沧桑制图师暗色基调(与 Game.module.css 一致) */
   --parchment-bg: #0c0805;
   --parchment-ink: #d8c5a0;
-  --accent-gold: #e6c178;
-
-  --font-serif: var(--font-im-fell), Georgia, serif;
-  --font-display: var(--font-cinzel), serif;
 }
 
 html,
@@ -18,6 +14,6 @@ body {
   min-height: 100vh;
   color: var(--parchment-ink);
   background: var(--parchment-bg);
-  font-family: var(--font-serif);
+  font-family: Georgia, "Songti SC", serif;
   overflow-x: hidden;
 }

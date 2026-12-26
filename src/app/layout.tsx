@@ -1,21 +1,6 @@
 import type { Metadata, Viewport } from "next";
-import { Cinzel, IM_Fell_English } from "next/font/google";
 import "./globals.css";
 import { SITE_URL } from "@/lib/site";
-
-const cinzel = Cinzel({
-  subsets: ["latin"],
-  variable: "--font-cinzel",
-  weight: ["400", "700", "900"],
-});
-
-const imFell = IM_Fell_English({
-  subsets: ["latin"],
-  variable: "--font-im-fell",
-  style: ["normal", "italic"],
-  weight: "400",
-});
-
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -72,7 +57,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="zh" className={`${cinzel.variable} ${imFell.variable}`}>
+    <html lang="zh">
       <head>
         <script
           type="application/ld+json"

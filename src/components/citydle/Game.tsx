@@ -9,8 +9,8 @@ import { buildClueLayers, type ClueLayers } from "@/lib/citydle/clues";
 import { continentOf } from "@/lib/citydle/continents.mjs";
 import { drawClue, MAX_CLUES } from "@/lib/citydle/render";
 import { STRINGS, type Lang } from "@/lib/citydle/i18n";
-import { loadDayRecord, loadLang, loadOnboarded, loadStats, saveLang, saveOnboarded, saveResult, type Stats } from "@/lib/citydle/storage";
-import type { Bbox, CityIndexEntry, Morphology } from "@/lib/citydle/types";
+import { loadDayRecord, loadLang, loadOnboarded, loadStats, saveLang, saveOnboarded, saveResult, type DayRecord, type Stats } from "@/lib/citydle/storage";
+import type { Bbox, CityData, CityIndexEntry, Morphology } from "@/lib/citydle/types";
 
 type Phase = "loading" | "error" | "playing" | "done";
 const WRONG_MAX = 5;
@@ -45,6 +45,11 @@ function fmtCountdown(ms: number): string {
   return `${h}:${m}:${sec}`;
 }
 
+// Focusing the button can scroll the first instructions out of a short board.
+function focusDialog(dialog: HTMLDivElement | null) {
+  dialog?.focus({ preventScroll: true });
+}
+
 export function Game() {
   const [lang, setLang] = useState<Lang>("zh");
   const [phase, setPhase] = useState<Phase>("loading");
@@ -55,10 +60,10 @@ export function Game() {
   const [won, setWon] = useState(false);
   const [finalLevel, setFinalLevel] = useState(LOST_LEVEL);
   const [stats, setStats] = useState<Stats | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "manual">("idle");
   const [countdown, setCountdown] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
-  const [mode, setMode] = useState<"daily" | "practice">("daily");
+  const [practice, setPractice] = useState<{ answerId: string; seed: number } | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const libraryRef = useRef<{ index: CityIndexEntry[]; morphology: Morphology } | null>(null);
   const dailyAnswerIdRef = useRef("");
@@ -73,61 +78,110 @@ export function Game() {
     setDay(dayNumber());
   }, []);
 
-  // 初始化:期数 → 拉索引+形态 → 定答案与候选 → 拉城市数据 → 恢复当日成绩
   useEffect(() => {
-    let cancelled = false;
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  const showRecord = useCallback((rec: DayRecord) => {
+    setWon(rec.won);
+    setFinalLevel(rec.level);
+    setLevel(Math.min(rec.level, MAX_CLUES));
+    setStats(loadStats());
+    setShowOnboarding(false);
+    setPhase("done");
+  }, []);
+
+  const loadDaily = useCallback(() => {
+    setPractice(null);
+    setPhase("loading");
+    setReloadKey((k) => k + 1);
+  }, []);
+
+  // 每日题和练习共用加载流程。重试时保留该局的答案和候选种子。
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     const d = dayNumber();
     (async () => {
       try {
-        const [idxRes, morphRes] = await Promise.all([fetch("/cities/index.json"), fetch("/cities/morphology.json")]);
-        if (!idxRes.ok || !morphRes.ok) throw new Error("index fetch failed");
-        const index: CityIndexEntry[] = await idxRes.json();
-        const morphology = await morphRes.json();
-        libraryRef.current = { index, morphology };
-        const answerId = pickAnswerId(index.map((c) => c.id), d);
-        dailyAnswerIdRef.current = answerId;
-        const candidates = pickCandidates(index, morphology, answerId, d);
-        const cityRes = await fetch(`/cities/${answerId}.json`);
+        if (!libraryRef.current) {
+          const [idxRes, morphRes] = await Promise.all([
+            fetch("/cities/index.json", { signal }),
+            fetch("/cities/morphology.json", { signal }),
+          ]);
+          if (!idxRes.ok || !morphRes.ok) throw new Error("index fetch failed");
+          const [index, morphology] = await Promise.all([idxRes.json(), morphRes.json()]);
+          if (signal.aborted) return;
+          if (!Array.isArray(index) || index.length < 6 || !morphology) throw new Error("invalid city library");
+          libraryRef.current = { index, morphology };
+        }
+        const { index, morphology } = libraryRef.current;
+        const answerId = practice?.answerId ?? pickAnswerId(index.map((c) => c.id), d);
+        const candidates = pickCandidates(index, morphology, answerId, practice?.seed ?? d);
+        const cityRes = await fetch(`/cities/${answerId}.json`, { signal });
         if (!cityRes.ok) throw new Error("city fetch failed");
-        const city = await cityRes.json();
-        if (cancelled) return;
-        setDay(d);
+        const city: CityData = await cityRes.json();
+        if (signal.aborted) return;
+        if (city.id !== answerId || !city.bbox || !city.streets?.length || !Array.isArray(city.water) || !Array.isArray(city.coastline)) {
+          throw new Error("invalid city data");
+        }
+        if (!practice) {
+          if (d !== dayNumber()) return loadDaily();
+          setDay(d);
+          dailyAnswerIdRef.current = answerId;
+        }
         setPuzzle({
           bbox: city.bbox,
           layers: buildClueLayers(city),
           answer: candidates.find((c) => c.id === answerId)!,
           candidates,
         });
-        const rec = loadDayRecord(d);
-        if (rec) {
-          setWon(rec.won);
-          setFinalLevel(rec.level);
-          setLevel(Math.min(rec.level, MAX_CLUES));
-          setStats(loadStats());
-          setPhase("done");
-        } else {
-          setLevel(1);
-          setEliminated([]);
-          setPhase("playing");
-          if (!loadOnboarded()) setShowOnboarding(true);
-        }
+        setEliminated([]);
+        setCopyStatus("idle");
+        const rec = !practice && loadDayRecord(d);
+        if (rec) return showRecord(rec);
+        setLevel(1);
+        setPhase("playing");
+        setShowOnboarding(!practice && !loadOnboarded());
       } catch {
-        if (!cancelled) setPhase("error");
+        if (signal.aborted) return;
+        if (!practice) libraryRef.current = null;
+        setPhase("error");
       }
     })();
-    return () => {
-      cancelled = true;
+    return () => controller.abort();
+  }, [reloadKey, practice, loadDaily, showRecord]);
+
+  // 后台标签页的定时器可能暂停。恢复可见、跨标签结算或 UTC 换日时都校准一次。
+  useEffect(() => {
+    if (practice || phase === "loading") return;
+    const sync = () => {
+      if (dayNumber() !== day) return loadDaily();
+      const rec = loadDayRecord(day);
+      if (rec && phase === "playing") showRecord(rec);
     };
-  }, [reloadKey]);
+    const timer = setTimeout(sync, msToNextPuzzle() + 1);
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("pageshow", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("pageshow", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, [day, practice, phase, loadDaily, showRecord]);
+
+  const country = puzzle?.answer.country;
+  const continent = country && continentOf(country.en);
+  const hint = continent ? t.continentHint(lang === "zh" ? continent.cn : continent.en) : "";
 
   // 画布:线索层级变化或窗口尺寸变化时重绘;结束后完整揭示(第 6 层)
   const draw = useCallback(() => {
-    if (!puzzle || !canvasRef.current) return;
-    const continent = puzzle.answer.country ? continentOf(puzzle.answer.country.en) : null;
-    const hint = continent ? t.continentHint(lang === "zh" ? continent.cn : continent.en) : "";
+    if (!puzzle || !canvasRef.current || phase === "loading" || phase === "error") return;
     const drawLevel = phase === "done" ? MAX_CLUES : level;
     drawClue(canvasRef.current, puzzle.bbox, puzzle.layers, drawLevel, { hint });
-  }, [puzzle, level, phase, lang, t]);
+  }, [puzzle, level, phase, hint]);
 
   useEffect(() => {
     draw();
@@ -145,58 +199,47 @@ export function Game() {
 
   // 结束后:倒计时下一题
   useEffect(() => {
-    if (phase !== "done") return;
+    if (phase !== "done" || practice) return;
     const tick = () => setCountdown(fmtCountdown(msToNextPuzzle()));
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [phase]);
+  }, [phase, practice]);
 
   const finish = useCallback(
     (didWin: boolean, lvl: number) => {
+      if (!puzzle) return;
+      if (!practice) {
+        if (dayNumber() !== day) return loadDaily();
+        const rec = loadDayRecord(day);
+        if (rec) return showRecord(rec);
+        setStats(saveResult(day, didWin, lvl, puzzle.answer.id));
+      }
       setWon(didWin);
       setFinalLevel(lvl);
-      if (mode === "daily") setStats(saveResult(day, didWin, lvl, puzzle?.answer.id || ""));
       setPhase("done");
-      if (didWin) {
+      if (didWin && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
         import("canvas-confetti").then((m) =>
           m.default({ particleCount: 90, spread: 70, origin: { y: 0.6 }, colors: ["#e6c178", "#b8862f", "#f4dca0"] }),
-        );
+        ).catch(() => { /* 装饰动画加载失败不影响结算 */ });
       }
     },
-    [day, puzzle, mode],
+    [day, puzzle, practice, loadDaily, showRecord],
   );
 
   // 练习局:每日答完后无限再来,随机出题(排除当日答案防剧透),不动每日成绩
-  const startPractice = useCallback(async () => {
+  const startPractice = useCallback(() => {
+    // 跨午夜的练习允许玩完,下一局再进入新一期。
+    if (dayNumber() !== day) return loadDaily();
     const lib = libraryRef.current;
     if (!lib) return;
+    const answerId = pickPracticeAnswerId(
+      lib.index.map((c) => c.id),
+      [dailyAnswerIdRef.current, puzzle?.answer.id || ""],
+    );
     setPhase("loading");
-    setMode("practice");
-    try {
-      const answerId = pickPracticeAnswerId(
-        lib.index.map((c) => c.id),
-        [dailyAnswerIdRef.current, puzzle?.answer.id || ""],
-      );
-      const candidates = pickCandidates(lib.index, lib.morphology, answerId, Math.floor(Math.random() * 1e9) + 1);
-      const res = await fetch(`/cities/${answerId}.json`);
-      if (!res.ok) throw new Error("city fetch failed");
-      const city = await res.json();
-      setPuzzle({
-        bbox: city.bbox,
-        layers: buildClueLayers(city),
-        answer: candidates.find((c) => c.id === answerId)!,
-        candidates,
-      });
-      setLevel(1);
-      setEliminated([]);
-      setWon(false);
-      setFinalLevel(LOST_LEVEL);
-      setPhase("playing");
-    } catch {
-      setPhase("error");
-    }
-  }, [puzzle]);
+    setPractice({ answerId, seed: Math.floor(Math.random() * 1e9) + 1 });
+  }, [puzzle, day, loadDaily]);
 
   const pick = useCallback(
     (id: string) => {
@@ -225,29 +268,23 @@ export function Game() {
     setLevel(level + 1);
   }, [phase, level, finish]);
 
-  const share = useCallback(() => {
-    const score = won ? `${finalLevel}/${MAX_CLUES}` : `X/${MAX_CLUES}`;
-    const tag = mode === "practice" ? t.practice : `#${day}`;
-    const text = `${t.shareName} ${tag}  ${score}\n${resultBlocks(won, finalLevel)}\n${location.origin}`;
-    const done = () => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    };
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(text).then(done, done);
-    } else {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand("copy");
-      } finally {
-        document.body.removeChild(ta);
-      }
-      done();
+  const score = won ? `${finalLevel}/${MAX_CLUES}` : `X/${MAX_CLUES}`;
+  const tag = practice ? t.practice : t.puzzleNo(day);
+  const shareText = phase === "done" ? `${t.shareName} ${tag}  ${score}\n${resultBlocks(won, finalLevel)}\n${location.origin}` : "";
+  const share = async () => {
+    try {
+      await navigator.clipboard.writeText(shareText);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("manual");
     }
-  }, [won, finalLevel, day, t, mode]);
+  };
+
+  useEffect(() => {
+    if (copyStatus !== "copied") return;
+    const timer = setTimeout(() => setCopyStatus("idle"), 2000);
+    return () => clearTimeout(timer);
+  }, [copyStatus]);
 
   const toggleLang = useCallback(() => {
     const next: Lang = lang === "zh" ? "en" : "zh";
@@ -256,25 +293,30 @@ export function Game() {
   }, [lang]);
 
   const shownLevel = Math.min(level, MAX_CLUES);
-  const country = puzzle ? puzzle.answer.country : null;
+  const clue = t.clues[shownLevel - 1];
+  const mapLabel = [
+    clue,
+    shownLevel >= 5 && puzzle?.layers.nameStreet?.name,
+    shownLevel >= 6 && hint,
+  ].filter(Boolean).join(" · ");
 
   return (
     <main className={styles.app}>
       <header className={styles.header}>
-        <span className={styles.brand}>{t.brand}</span>
-        <span className={styles.puzzleNo}>{mode === "practice" ? t.practice : t.puzzleNo(day)}</span>
+        <h1 className={styles.brand}>{t.brand}</h1>
+        <span className={styles.puzzleNo}>{tag}</span>
         <span className={styles.step}>{phase === "playing" ? t.step(shownLevel, MAX_CLUES) : ""}</span>
-        <button className={styles.langBtn} onClick={toggleLang} aria-label="Switch language">
+        <button className={styles.langBtn} onClick={toggleLang} aria-label={t.switchLanguage}>
           {t.langToggle}
         </button>
       </header>
 
       <div className={styles.board}>
-        <canvas ref={canvasRef} />
-        {phase === "loading" && <div className={styles.center}>{t.loading}</div>}
+        <canvas ref={canvasRef} role="img" aria-label={mapLabel} aria-hidden={phase !== "playing" || showOnboarding} />
+        {phase === "loading" && <div className={styles.center} role="status">{practice ? t.practiceLoading : t.loading}</div>}
         {phase === "error" && (
           <div className={styles.center}>
-            <span>{t.loadError}</span>
+            <span role="alert">{t.loadError}</span>
             <button
               className={styles.primaryBtn}
               onClick={() => {
@@ -287,8 +329,8 @@ export function Game() {
           </div>
         )}
         {showOnboarding && phase === "playing" && (
-          <div className={styles.overlay} role="dialog" aria-modal="true">
-            <div className={styles.ovTitle}>{t.obTitle}</div>
+          <div className={styles.overlay} role="dialog" aria-labelledby="how-to-play" tabIndex={-1} ref={focusDialog}>
+            <div className={styles.ovTitle} id="how-to-play">{t.obTitle}</div>
             <ol className={styles.obList}>
               {t.obLines.map((line) => (
                 <li key={line}>{line}</li>
@@ -306,16 +348,16 @@ export function Game() {
           </div>
         )}
         {phase === "done" && puzzle && (
-          <div className={styles.overlay} role="dialog" aria-modal="true">
-            <div className={styles.ovTitle}>{won ? t.won(finalLevel, MAX_CLUES) : t.lost}</div>
-            <div className={styles.ovAnswer}>
+          <div className={styles.overlay} role="dialog" aria-labelledby="result" aria-describedby="answer">
+            <div className={styles.ovTitle} id="result">{won ? t.won(finalLevel, MAX_CLUES) : t.lost}</div>
+            <div className={styles.ovAnswer} id="answer">
               {t.answer}
               {lang === "zh" ? puzzle.answer.cn : puzzle.answer.en}
               {country ? ` · ${lang === "zh" ? country.cn : country.en}` : ""}
             </div>
-            <div className={styles.ovBlocks}>{resultBlocks(won, finalLevel)}</div>
-            {mode === "practice" && <div className={styles.practiceNote}>{t.practiceNote}</div>}
-            {mode === "daily" && stats && (
+            <div className={styles.ovBlocks} aria-hidden="true">{resultBlocks(won, finalLevel)}</div>
+            {practice && <div className={styles.practiceNote}>{t.practiceNote}</div>}
+            {!practice && stats && (
               <div className={styles.ovStats}>
                 <div>
                   <b>{stats.games}</b>
@@ -336,14 +378,20 @@ export function Game() {
               </div>
             )}
             <div className={styles.ovRow}>
-              <button className={styles.primaryBtn} onClick={share}>
-                {copied ? t.copied : t.copy}
+              <button autoFocus className={styles.primaryBtn} onClick={share} aria-live="polite">
+                {copyStatus === "copied" ? t.copied : t.copy}
               </button>
               <button className={styles.ghostBtn} onClick={startPractice}>
                 {t.practiceMore}
               </button>
             </div>
-            {mode === "daily" && (
+            {copyStatus === "manual" && (
+              <label className={styles.manualCopy}>
+                {t.copyFallback}
+                <textarea autoFocus readOnly rows={3} value={shareText} onFocus={(e) => e.currentTarget.select()} />
+              </label>
+            )}
+            {!practice && (
               <div className={styles.countdown}>
                 {t.next} <b>{countdown}</b>
               </div>
@@ -352,8 +400,8 @@ export function Game() {
         )}
       </div>
 
-      <div className={styles.clue}>{phase === "playing" ? t.clues[shownLevel - 1] : ""}</div>
-      <div className={styles.blocks}>
+      <div className={styles.clue} aria-live="polite">{phase === "playing" ? clue : ""}</div>
+      <div className={styles.blocks} aria-hidden="true">
         {phase === "done" ? resultBlocks(won, finalLevel) : liveBlocks(shownLevel)}
       </div>
 
@@ -364,7 +412,7 @@ export function Game() {
             <button
               key={c.id}
               className={`${styles.choiceBtn} ${isWrong ? styles.wrong : ""}`}
-              disabled={phase !== "playing" || isWrong}
+              disabled={phase !== "playing" || showOnboarding || isWrong}
               onClick={() => pick(c.id)}
             >
               {lang === "zh" ? c.cn : c.en}
@@ -375,8 +423,8 @@ export function Game() {
 
       <div className={styles.skip}>
         {phase === "playing" && (
-          <button className={styles.skipBtn} onClick={skip}>
-            {t.skip}
+          <button className={styles.skipBtn} disabled={showOnboarding} onClick={skip}>
+            {level >= MAX_CLUES ? t.giveUp : t.skip}
           </button>
         )}
       </div>
