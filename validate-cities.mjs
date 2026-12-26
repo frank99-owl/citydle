@@ -22,6 +22,7 @@ const MIN_STREETS_WARN = 50;
 const errors = [], warnings = [];
 const err = (city, msg) => errors.push(city + ": " + msg);
 const warn = (city, msg) => warnings.push(city + ": " + msg);
+const hasName = (value) => typeof value === "string" && value.trim().length > 0;
 
 function checkSegments(city, label, segments, bound, cosLat, gaps) {
   for (const seg of segments) {
@@ -30,6 +31,10 @@ function checkSegments(city, label, segments, bound, cosLat, gaps) {
       continue;
     }
     for (let i = 0; i < seg.length; i++) {
+      if (!Array.isArray(seg[i]) || seg[i].length !== 2 || !seg[i].every(Number.isFinite)) {
+        err(city, label + " 存在无效坐标");
+        return;
+      }
       const [lat, lng] = seg[i];
       if (lat < bound.south || lat > bound.north || lng < bound.west || lng > bound.east) {
         err(city, label + " 越界点 [" + lat + "," + lng + "](裁切失效)");
@@ -51,17 +56,28 @@ if (!files.length) {
   process.exit(1);
 }
 
-const ids = [];
+const cities = new Map();
 for (const f of files.sort()) {
   const d = JSON.parse(fs.readFileSync(path.join(DIR, f)));
   const city = d.id || f;
-  ids.push(d.id);
+  cities.set(d.id, { cn: d.cn, en: d.en, country: d.country });
 
   for (const k of ["id", "cn", "en", "country", "bbox", "source", "license", "fetchedAt", "counts", "streets", "water", "coastline"]) {
     if (d[k] === undefined) err(city, "缺少字段 " + k);
   }
   if (d.id !== f.replace(".json", "")) err(city, "id 与文件名不一致: " + f);
-  if (!d.bbox) continue;
+  if (!hasName(d.cn) || !hasName(d.en)) err(city, "无效城市名称");
+  if (!hasName(d.country?.cn) || !hasName(d.country?.en)) err(city, "无效国家名称");
+  if (!d.counts || !Array.isArray(d.streets) || !Array.isArray(d.water) || !Array.isArray(d.coastline)) {
+    err(city, "城市统计或几何数据格式错误");
+    continue;
+  }
+  if (!d.streets.length) err(city, "没有可用街道");
+  const { north, south, east, west } = d.bbox || {};
+  if (![north, south, east, west].every(Number.isFinite) || north <= south || east <= west) {
+    err(city, "无效取景范围");
+    continue;
+  }
 
   const mLat = (d.bbox.north - d.bbox.south) * BOUND_MARGIN;
   const mLng = (d.bbox.east - d.bbox.west) * BOUND_MARGIN;
@@ -76,10 +92,15 @@ for (const f of files.sort()) {
 
   let t1 = 0;
   for (const s of d.streets) {
-    if (!s.name) err(city, "存在无名街道");
+    if (!hasName(s?.name)) {
+      err(city, "无效街道名称");
+      continue;
+    }
+    if (!Number.isFinite(s.km) || s.km < 0) err(city, "街道 " + s.name + " 长度无效");
     if (![1, 2, 3].includes(s.tier)) err(city, "街道 " + s.name + " tier 非法: " + s.tier);
     if (s.tier === 1) t1++;
-    checkSegments(city, "街道[" + s.name + "]", s.segments || [], bound, cosLat, gaps);
+    if (!Array.isArray(s.segments) || !s.segments.length) err(city, "街道 " + s.name + " 没有有效路段");
+    else checkSegments(city, "街道[" + s.name + "]", s.segments, bound, cosLat, gaps);
   }
   checkSegments(city, "水系", d.water, bound, cosLat, waterGaps);
   checkSegments(city, "海岸线", d.coastline, bound, cosLat, waterGaps);
@@ -89,7 +110,7 @@ for (const f of files.sort()) {
   if (waterGaps.max > WATER_GAP_FAIL_KM) err(city, "水体段内间距 " + waterGaps.max.toFixed(2) + "km @ " + waterGaps.where + "(疑似拼接假连线)");
   else if (waterGaps.max > WATER_GAP_WARN_KM) warn(city, "水体段内最大间距 " + waterGaps.max.toFixed(2) + "km @ " + waterGaps.where);
   if (d.streets.length < MIN_STREETS_WARN) warn(city, "街道仅 " + d.streets.length + " 条,辨识度可能不足");
-  if (t1 === 0) warn(city, "没有 tier 1 干道,线索 1「主干道剪影」会是空白");
+  if (t1 === 0) warn(city, "没有 tier 1 干道,线索 1 使用低等级道路补足骨架");
 }
 
 // index.json 完整性:必须与磁盘文件一一对应
@@ -98,8 +119,16 @@ if (!fs.existsSync(idxPath)) err("index", "index.json 不存在");
 else {
   const idx = JSON.parse(fs.readFileSync(idxPath));
   const idxIds = new Set(idx.map((c) => c.id));
-  for (const id of ids) if (!idxIds.has(id)) err("index", "缺少城市 " + id);
-  for (const id of idxIds) if (!ids.includes(id)) err("index", "幽灵条目 " + id + "(无对应文件)");
+  if (idxIds.size !== idx.length) err("index", "城市 id 重复");
+  for (const id of cities.keys()) if (!idxIds.has(id)) err("index", "缺少城市 " + id);
+  for (const entry of idx) {
+    const city = cities.get(entry.id);
+    if (!city) err("index", "幽灵条目 " + entry.id + "(无对应文件)");
+    else if (entry.cn !== city.cn || entry.en !== city.en ||
+      entry.country?.cn !== city.country?.cn || entry.country?.en !== city.country?.en) {
+      err("index", entry.id + " 城市名或国家与数据文件不一致");
+    }
+  }
 }
 
 console.log("校验 " + files.length + " 城:" + errors.length + " 错误 / " + warnings.length + " 警告\n");

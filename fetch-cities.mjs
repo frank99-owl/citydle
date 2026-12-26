@@ -12,11 +12,11 @@
 //        node fetch-cities.mjs paris rome   # 只拉指定 id(补拉失败的)
 import fs from "fs";
 import path from "path";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OUT = path.join(__dirname, "public", "cities");
-fs.mkdirSync(OUT, { recursive: true });
 
 // 中心点取各城最有辨识度的核心区,半径 km 控制 bbox。坐标为真实地标位置。
 // country 为事实性元数据,随城市 JSON 与 index.json 一起输出(线索 6 与结算页用)。
@@ -230,12 +230,14 @@ function segmentsKm(segments, cosLat) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function race(query) {
+export async function fetchCity(city) {
+  const query = buildQuery(bboxOf(city.c, city.r));
   const ctrls = MIRRORS.map(() => new AbortController());
+  const timeout = AbortSignal.timeout(90_000);
   const ps = MIRRORS.map(async (url, i) => {
     const res = await fetch(url, {
       method: "POST",
-      signal: ctrls[i].signal,
+      signal: AbortSignal.any([ctrls[i].signal, timeout]),
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
         "User-Agent": "citydle-datagen/0.1 (OSM map-skeleton game; github frank99-owl/citydle)",
@@ -244,9 +246,12 @@ async function race(query) {
     });
     if (!res.ok) throw new Error("HTTP " + res.status + " @" + url);
     const j = await res.json();
-    if (!j.elements) throw new Error("no elements @" + url);
+    // Overpass 超时也可能返回 HTTP 200 和部分 elements。确认有可用路网后再取消其他镜像。
+    if (j.remark || !Array.isArray(j.elements) || !j.elements.length) throw new Error("incomplete response @" + url);
+    const result = processCity(city, j);
+    if (!result.streets.length) throw new Error("no usable streets @" + url);
     ctrls.forEach((c, ci) => { if (ci !== i) c.abort(); });
-    return j;
+    return result;
   });
   return Promise.any(ps);
 }
@@ -294,6 +299,18 @@ function processCity(city, data) {
   };
 }
 
+// 先在同一目录写完整文件。写入中断或替换失败都不截断上一版地图。
+export function writeFileAtomic(file, contents) {
+  const temp = file + "." + randomUUID() + ".tmp";
+  try {
+    fs.writeFileSync(temp, contents, { flag: "wx" });
+    fs.renameSync(temp, file);
+  } catch (error) {
+    if (error.code !== "EEXIST") fs.rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
 // index.json 永远从磁盘上的全部城市文件重建,而不是只用本次运行成功的列表
 function rebuildIndex() {
   const files = fs.readdirSync(OUT).filter((f) => f.endsWith(".json") && f !== "index.json" && f !== "morphology.json");
@@ -303,30 +320,32 @@ function rebuildIndex() {
       return { id: d.id, cn: d.cn, en: d.en, feature: d.feature, country: d.country, counts: d.counts };
     })
     .sort((a, z) => a.id.localeCompare(z.id));
-  fs.writeFileSync(path.join(OUT, "index.json"), JSON.stringify(index, null, 2));
+  writeFileAtomic(path.join(OUT, "index.json"), JSON.stringify(index, null, 2));
   return index.length;
 }
 
 async function run() {
   const only = process.argv.slice(2);
+  const unknown = only.filter((id) => !CITIES.some((c) => c.id === id));
+  if (unknown.length) throw new Error("未知城市: " + unknown.join(", "));
   const list = only.length ? CITIES.filter((c) => only.includes(c.id)) : CITIES;
+  fs.mkdirSync(OUT, { recursive: true });
   const ok = [], fail = [];
   console.log("开始拉取 " + list.length + " 座城市(真实 OSM 数据)...\n");
   for (const city of list) {
     process.stdout.write("· " + city.id.padEnd(16) + " ");
     try {
-      let data;
+      let out;
       for (let attempt = 0; ; attempt++) {
         try {
-          data = await race(buildQuery(bboxOf(city.c, city.r)));
+          out = await fetchCity(city);
           break;
         } catch (e) {
           if (attempt >= 2) throw e; // 全镜像被拒多为瞬时限流,退避重试两次
           await sleep(10000 * (attempt + 1));
         }
       }
-      const out = processCity(city, data);
-      fs.writeFileSync(path.join(OUT, city.id + ".json"), JSON.stringify(out));
+      writeFileAtomic(path.join(OUT, city.id + ".json"), JSON.stringify(out));
       const c = out.counts;
       console.log(
         "✓ 街道 " + String(c.streets).padStart(4) +
@@ -340,8 +359,8 @@ async function run() {
     }
     await sleep(2000);
   }
-  const total = rebuildIndex();
+  if (fail.length) process.exitCode = 1;
   console.log("\n完成: " + ok.length + " 成功 / " + fail.length + " 失败" + (fail.length ? " (失败: " + fail.join(", ") + ")" : ""));
-  console.log("index.json 含 " + total + " 城 · 输出: " + OUT);
+  if (ok.length) console.log("index.json 含 " + rebuildIndex() + " 城 · 输出: " + OUT);
 }
-run();
+if (process.argv[1] === fileURLToPath(import.meta.url)) run();
